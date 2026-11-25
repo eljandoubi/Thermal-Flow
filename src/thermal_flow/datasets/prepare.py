@@ -36,6 +36,8 @@ class SplitReport:
     matched: int
     unmatched_rgb: list[str] = field(default_factory=list)
     unmatched_thermal: list[str] = field(default_factory=list)
+    annotations: int = 0
+    missing_annotations: list[str] = field(default_factory=list)
 
 
 def _list_images(directory: Path) -> dict[str, Path]:
@@ -77,18 +79,44 @@ def _place(src: Path, dst: Path, mode: str, dry_run: bool) -> None:
         shutil.copy2(src, dst)
 
 
+def _find_annotation_dir(root: Path) -> Path | None:
+    for name in ("Annotations", "annotations"):
+        for path in sorted(root.rglob(name)):
+            if path.is_dir():
+                return path
+    return None
+
+
 def _convert_split(
-    rgb_dir: Path, thermal_dir: Path, output_root: Path, split: str, mode: str, dry_run: bool
+    rgb_dir: Path,
+    thermal_dir: Path,
+    output_root: Path,
+    split: str,
+    mode: str,
+    dry_run: bool,
+    annotation_dir: Path | None = None,
 ) -> SplitReport:
     pairs, unmatched_rgb, unmatched_thermal = _pair_by_stem(rgb_dir, thermal_dir)
+    annotations = 0
+    missing_annotations: list[str] = []
     for rgb_path, thermal_path in pairs:
         _place(rgb_path, output_root / split / "rgb" / rgb_path.name, mode, dry_run)
         _place(thermal_path, output_root / split / "thermal" / thermal_path.name, mode, dry_run)
+        if annotation_dir is None:
+            continue
+        annotation = annotation_dir / f"{rgb_path.stem}.xml"
+        if annotation.is_file():
+            _place(annotation, output_root / split / "annotations" / annotation.name, mode, dry_run)
+            annotations += 1
+        else:
+            missing_annotations.append(annotation.name)
     return SplitReport(
         split=split,
         matched=len(pairs),
         unmatched_rgb=unmatched_rgb,
         unmatched_thermal=unmatched_thermal,
+        annotations=annotations,
+        missing_annotations=missing_annotations,
     )
 
 
@@ -128,8 +156,11 @@ def convert_llvip(
     LLVIP ships `visible/<split>` and `infrared/<split>` folders; those are
     located anywhere under `source` (searched by directory name), so this
     works regardless of the exact top-level folder name inside the archive.
+    Its `Annotations` folder (one Pascal VOC file per pair, shared by both
+    cameras) is copied to `output/<split>/annotations/<name>.xml` when present.
     """
     source = _resolve_source(Path(source))
+    annotation_dir = _find_annotation_dir(source)
     reports: dict[str, SplitReport] = {}
     for split in splits:
         visible_dir = _find_split_dir(source, "visible", split)
@@ -138,7 +169,9 @@ def convert_llvip(
             raise FileNotFoundError(
                 f"Could not find both 'visible/{split}' and 'infrared/{split}' under {source}."
             )
-        reports[split] = _convert_split(visible_dir, infrared_dir, output, split, mode, dry_run)
+        reports[split] = _convert_split(
+            visible_dir, infrared_dir, output, split, mode, dry_run, annotation_dir
+        )
     return reports
 
 
@@ -198,10 +231,16 @@ def download_llvip(output_dir: Path) -> Path:
 def _report_summary(reports: dict[str, SplitReport]) -> str:
     lines = []
     for split, report in reports.items():
-        lines.append(
+        line = (
             f"{split}: {report.matched} pairs matched, "
             f"{len(report.unmatched_rgb)} rgb-only, {len(report.unmatched_thermal)} thermal-only"
         )
+        if report.annotations or report.missing_annotations:
+            line += (
+                f", {report.annotations} annotations copied, "
+                f"{len(report.missing_annotations)} missing"
+            )
+        lines.append(line)
     return "\n".join(lines)
 
 

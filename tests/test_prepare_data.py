@@ -77,6 +77,66 @@ def test_convert_llvip_reports_unmatched_files(tmp_path: Path) -> None:
     assert reports["train"].unmatched_thermal == ["c.jpg"]
 
 
+def _write_annotations(directory: Path, names: list[str]) -> None:
+    directory.mkdir(parents=True, exist_ok=True)
+    for name in names:
+        (directory / name).write_text("<annotation></annotation>")
+
+
+def test_convert_llvip_copies_the_annotation_of_each_pair(tmp_path: Path) -> None:
+    source = tmp_path / "raw"
+    _make_llvip_tree(source)
+    _write_annotations(source / "Annotations", ["010001.xml", "010002.xml", "190001.xml"])
+    output = tmp_path / "prepared"
+
+    reports = convert_llvip(source, output)
+
+    assert reports["train"].annotations == 2
+    assert reports["test"].annotations == 1
+    assert sorted(p.name for p in (output / "train" / "annotations").iterdir()) == [
+        "010001.xml",
+        "010002.xml",
+    ]
+    assert (output / "test" / "annotations" / "190001.xml").exists()
+
+
+def test_convert_llvip_reports_a_pair_without_annotation(tmp_path: Path) -> None:
+    source = tmp_path / "raw"
+    _make_llvip_tree(source)
+    _write_annotations(source / "Annotations", ["010001.xml", "190001.xml"])
+
+    reports = convert_llvip(source, tmp_path / "prepared")
+
+    assert reports["train"].missing_annotations == ["010002.xml"]
+    assert reports["test"].missing_annotations == []
+
+
+def test_convert_llvip_without_an_annotation_folder_copies_none(tmp_path: Path) -> None:
+    source = tmp_path / "raw"
+    _make_llvip_tree(source)
+    output = tmp_path / "prepared"
+
+    reports = convert_llvip(source, output)
+
+    assert reports["train"].annotations == 0
+    assert reports["train"].missing_annotations == []
+    assert not (output / "train" / "annotations").exists()
+
+
+def test_cli_convert_llvip_counts_the_annotations(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source = tmp_path / "raw"
+    _make_llvip_tree(source)
+    _write_annotations(source / "Annotations", ["010001.xml", "190001.xml"])
+
+    assert main(["convert-llvip", "--source", str(source), "--output", str(tmp_path / "out")]) == 0
+
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].endswith("1 annotations copied, 1 missing")
+    assert lines[1].endswith("1 annotations copied, 0 missing")
+
+
 def test_convert_llvip_missing_directories_raises(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError):
         convert_llvip(tmp_path, tmp_path / "prepared")
