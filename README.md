@@ -23,6 +23,7 @@
 - [Quickstart](#quickstart)
 - [Usage](#usage)
 - [Study: few-shot RGB to thermal on LLVIP](#study-few-shot-rgb-to-thermal-on-llvip)
+- [Study: does synthetic thermal help a pedestrian detector?](#study-does-synthetic-thermal-help-a-pedestrian-detector)
 - [Configuration & experiment tracking](#configuration--experiment-tracking)
 - [Hardware / device notes](#hardware--device-notes)
 - [Project structure](#project-structure)
@@ -65,7 +66,9 @@ flowchart LR
 - **Three baselines included.** CNN regression, U-Net and Pix2Pix, so Flow Matching is always
   evaluated against established alternatives, not in isolation.
 - **Trustworthy evaluation.** Image-level metrics plus COCO-style downstream detection
-  metrics (mAP@50, mAP@50:95, precision, recall) via `torchmetrics`.
+  metrics (mAP@50, mAP@50:95, precision, recall) via `torchmetrics`, and a
+  [study](#study-does-synthetic-thermal-help-a-pedestrian-detector) of what the generated images are
+  worth as detector training data, against a grayscale shortcut and a real-thermal upper bound.
 - **Runs everywhere.** Device selection (CUDA, then Apple MPS, then CPU) is automatic.
   Developed on Apple Silicon, trains on an NVIDIA GPU with zero config changes (see below).
 - **Reproducible tooling.** `uv`-managed environment, `ruff` lint/format, `pytest` (100+
@@ -176,7 +179,77 @@ Cost of one forward pass at 128 x 128 on the T4 (batch size 1, [`efficiency.json
 | pix2pix (generator) | 1,862,979 | 7.11 | 12.7 | 334 |
 | flow_matching (network) | 1,073,731 | 4.10 | 7.4 | 338 |
 
-A Flow Matching sample needs 8 network passes, about 42 images per second. The study scores image metrics only (no downstream detector) and trains every method for 2,000 steps only, so the numbers describe that budget, not the best each method can do.
+A Flow Matching sample needs 8 network passes, about 42 images per second. This study scores image metrics only; the [next one](#study-does-synthetic-thermal-help-a-pedestrian-detector) measures what the generated images are worth to a detector. Every method here trains for 2,000 steps only, so the numbers describe that budget, not the best each method can do.
+
+## Study: does synthetic thermal help a pedestrian detector?
+
+The first study scores images. This one asks the question the pipeline was built for: when only N thermal images come with pedestrian boxes, does a detector get better if thermal-looking images made from the visible camera are added, and does a learned translator beat a trivial one? The visible frames come with the same boxes as their thermal twins, so the added images need no new labelling.
+
+`thermal-flow-detect` runs it on LLVIP. It reads the boxes that `convert-llvip` copies next to the images (see [Datasets](#datasets)).
+
+```bash
+uv run thermal-flow-detect --root data/llvip --sizes 100 10 --seeds 0 1 \
+  --synthetic-images 1000 --pool 2000 --test-images 1000 \
+  --detector-iterations 800 --translator-steps 1500 --output results/llvip_detection
+```
+
+Setup:
+
+- Images are resized to 256 x 256 and the boxes follow ([`boxes_check.png`](results/llvip_detection/boxes_check.png) draws them on four test images).
+- A pool of 2,000 evenly spaced training pairs is cached. For each seed, N pairs of the pool are the real thermal data, and 1,000 other frames of the pool are the scenes: their visible images and boxes are used, their real thermal images only in the upper-bound arm. The test set is 1,000 evenly spaced pairs of the LLVIP test split, scored on the real thermal images.
+- The detector is the torchvision Faster R-CNN with a MobileNetV3-Large feature pyramid, ImageNet weights for the backbone and heads from scratch, 384 px input, 800 iterations of batch size 16 (SGD, cosine decay, random flips). The arms of a seed start from the same heads and use the same sampling seed.
+- When images are added, the N real pairs make up half of every batch, so that a thousand added images cannot drown ten real ones (`--real-share`).
+- The two translators are trained on the N pairs only, for 1,500 steps of batch size 16 on random 128 px crops, and applied to the full 256 px scenes.
+
+| arm | the detector trains on |
+| --- | --- |
+| real thermal only | the N real pairs |
+| + grayscale | the N real pairs and the 1,000 visible scenes turned to gray |
+| + CNN | the N real pairs and the 1,000 scenes translated by the CNN of the first study |
+| + Flow Matching | the N real pairs and the 1,000 scenes translated by the Flow Matching model |
+| + real thermal | the N real pairs and the real thermal images of the 1,000 scenes (what a perfect translator would give) |
+| visible only | the 1,000 visible scenes and no thermal image (one run per seed) |
+
+### Results
+
+Mean over two seeds of the mAP@50 on the 1,000 real thermal test images, with the range over the two seeds. "Change vs real only" is the mean of the differences with the real-only detector of the same seed. Recall and precision are taken at a score of 0.5 and an IoU of 0.5. The first row has no thermal image at all.
+
+| real pairs | training data | seeds | mAP@50 (range) | change vs real only | mAP@50:95 | recall | precision |
+|---|---|---|---|---|---|---|---|
+| 0 | visible images only (no thermal) | 2 | 0.428 (0.411 to 0.445) | - | 0.134 | 0.419 | 0.531 |
+| 10 | real thermal only | 2 | 0.268 (0.244 to 0.291) | - | 0.077 | 0.327 | 0.529 |
+| 10 | + grayscale of the visible images | 2 | 0.434 (0.412 to 0.455) | +0.166 | 0.135 | 0.491 | 0.540 |
+| 10 | + CNN translation | 2 | 0.368 (0.326 to 0.409) | +0.100 | 0.112 | 0.406 | 0.543 |
+| 10 | + Flow Matching translation | 2 | 0.325 (0.307 to 0.343) | +0.057 | 0.095 | 0.401 | 0.514 |
+| 10 | + real thermal of the same scenes | 2 | 0.636 (0.622 to 0.651) | +0.369 | 0.231 | 0.643 | 0.617 |
+| 100 | real thermal only | 2 | 0.501 (0.480 to 0.521) | - | 0.168 | 0.534 | 0.622 |
+| 100 | + grayscale of the visible images | 2 | 0.544 (0.526 to 0.561) | +0.043 | 0.179 | 0.595 | 0.537 |
+| 100 | + CNN translation | 2 | 0.530 (0.519 to 0.540) | +0.029 | 0.176 | 0.537 | 0.560 |
+| 100 | + Flow Matching translation | 2 | 0.517 (0.501 to 0.532) | +0.016 | 0.167 | 0.547 | 0.554 |
+| 100 | + real thermal of the same scenes | 2 | 0.664 (0.659 to 0.669) | +0.164 | 0.243 | 0.646 | 0.680 |
+
+- The upper bound is far above everything else. The real thermal images of the same 1,000 scenes, which is what a perfect translator would give, lift mAP@50 from 0.27 to 0.64 with 10 real pairs and from 0.50 to 0.66 with 100.
+- The visible frames are worth a lot by themselves. A detector trained on them and on no thermal image reaches 0.43 on thermal test images, more than 10 real thermal pairs (0.27) and less than 100 (0.50).
+- With 10 pairs the three synthetic sources rank the same way in both seeds: grayscale copies +0.17 on average, CNN images +0.10, Flow Matching images +0.06 (+0.099 in seed 0 and +0.015 in seed 1), against +0.37 for the real thermal images. A grayscale conversion, which needs no training, is the best of the three. The Flow Matching arm, which also holds the 10 real pairs, scores below the detector trained on the untouched visible frames (0.33 against 0.43).
+- With 100 pairs the three sources add +0.04, +0.03 and +0.02. The real-only detector alone moves by 0.04 between the two seeds (0.48 and 0.52), the order of the three sources differs between the seeds, and in seed 1 the CNN images change nothing (-0.002), so these gains cannot be told from noise. Only the real thermal images stand out (+0.16).
+- The translations keep the outline of the cars and the road but not the people. In the grids below, pedestrians are bright in the real thermal image and faint or dark in the translation, and the Flow Matching images are tinted instead of gray. The first study already showed that the people come out dark; the detector scores here are consistent with that.
+
+![Flow Matching trained on 10 pairs](results/llvip_detection/grid_flow_10.png)
+
+![CNN trained on 10 pairs](results/llvip_detection/grid_cnn_10.png)
+
+Each row of a grid is one test image: visible, real thermal, translation. The four images are the first four of the test set, a few frames apart in one scene.
+
+On one T4 the whole command took about 80 minutes. A translator run takes 40 to 60 s for the CNN and 3.5 to 5 minutes for Flow Matching (training and translating the 1,000 scenes), and a detector run takes 2.3 to 2.7 minutes. [`results/llvip_detection/`](results/llvip_detection/) holds `study.json` (one row per run), `study.md`, `config.json`, the box check and the two grids.
+
+Limits:
+
+- Two seeds per cell. The real-only detector moves by 0.04 to 0.05 between the seeds, so gaps of that size are not results.
+- One dataset and one class: LLVIP is one camera pair at night, and the boxes are pedestrians.
+- 256 px images, a small detector and 800 iterations. The absolute mAP is low and not comparable with published LLVIP numbers, which use full-resolution images.
+- The real share of a batch (0.5), the number of added images (1,000) and the detector settings are the same for all arms and were not swept. The half-and-half batch was chosen after a short pilot (100 pairs, 200 added images, 300 iterations) in which uniform sampling put every added source below the real-only detector; that pilot is not in the results.
+- The translators are small (1.07M parameters for Flow Matching, 77k for the CNN) and trained for 1,500 steps. Larger ones were not tried. The Flow Matching outputs are not forced to gray; whether averaging their channels would help the detector was not tested.
+- Mixed precision on CUDA makes the runs not bit-for-bit repeatable.
 
 ## Configuration & experiment tracking
 
@@ -219,11 +292,11 @@ src/thermal_flow/
 ├── models/                # timestep embedding, conditional U-Net, flow matching, adapter
 ├── inference/             # Euler/RK4 ODE solvers, end-to-end sampling
 ├── losses/                # flow matching, SSIM, edge losses, combined objective
-├── datasets/              # FLIR/LLVIP loaders, preprocessing, few-shot subsampling, data prep CLI
+├── datasets/              # FLIR/LLVIP loaders, boxes (Pascal VOC), preprocessing, few-shot subsampling, data prep CLI
 ├── baselines/             # CNN, U-Net, Pix2Pix baselines
 ├── training/               # config schema, checkpointing, tracking, train/fewshot/adapter loops
 ├── evaluation/             # image metrics, efficiency, downstream detection
-├── experiments/            # fewshot sweep, ablation runner, efficiency benchmarking
+├── experiments/            # fewshot sweep, ablation runner, efficiency benchmarking, detection study
 └── visualization/          # metric plots, qualitative comparison grids
 configs/                   # example YAML training configs (flir/llvip/fewshot)
 tests/                     # unit tests (flat, one file per module, synthetic data/fixtures only)
@@ -279,6 +352,10 @@ curl -L --create-dirs -o data/llvip_raw/LLVIP.zip \
   https://huggingface.co/datasets/jsonhash/LLVIP/resolve/main/LLVIP.zip
 just data convert-llvip --source data/llvip_raw/LLVIP.zip --output data/llvip
 ```
+
+The conversion also copies the pedestrian boxes of each pair (one Pascal VOC XML file, shared by
+the two cameras) to `data/llvip/<split>/annotations/`. The detection study reads them from there;
+the translation study does not need them.
 
 **FLIR ADAS** requires registering on the vendor's site to get a download link. Once it is
 extracted, reorganize it the same way; its folder names have varied across releases, so use
