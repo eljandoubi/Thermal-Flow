@@ -26,6 +26,7 @@ data = [
 [project.scripts]
 thermal-flow-data = "thermal_flow.datasets.prepare:main"
 thermal-flow-study = "thermal_flow.experiments.study:main"
+thermal-flow-detect = "thermal_flow.experiments.detection_study:main"
 
 [build-system]
 requires = ["uv_build>=0.12.16,<0.13.0"]
