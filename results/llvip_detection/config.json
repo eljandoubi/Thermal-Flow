@@ -1,0 +1,38 @@
+{
+  "root": "/content/llvip",
+  "output_dir": "/content/out",
+  "sizes": [
+    100,
+    10
+  ],
+  "seeds": [
+    0,
+    1
+  ],
+  "arms": [
+    "real",
+    "gray",
+    "cnn",
+    "flow",
+    "oracle",
+    "rgb"
+  ],
+  "synthetic_images": 1000,
+  "pool": 2000,
+  "test_images": 1000,
+  "image_size": 256,
+  "detector_size": 384,
+  "detector_iterations": 800,
+  "detector_batch_size": 16,
+  "detector_lr": 0.01,
+  "real_share": 0.5,
+  "eval_batch_size": 32,
+  "translator_steps": 1500,
+  "translator_batch_size": 16,
+  "translator_crop": 128,
+  "translator_lr": 0.0002,
+  "base_channels": 64,
+  "device": null,
+  "pretrained_backbone": true,
+  "amp": true
+}
