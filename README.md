@@ -2,7 +2,7 @@
 
 # Thermal-Flow
 
-**Few-shot RGB → Thermal domain adaptation with a lightweight conditional Flow Matching model.**
+**Few-shot RGB to thermal domain adaptation with a lightweight conditional Flow Matching model.**
 
 [![CI](https://github.com/eljandoubi/Thermal-Flow/actions/workflows/ci.yml/badge.svg)](https://github.com/eljandoubi/Thermal-Flow/actions/workflows/ci.yml)
 [![License](https://img.shields.io/github/license/eljandoubi/Thermal-Flow)](LICENSE)
